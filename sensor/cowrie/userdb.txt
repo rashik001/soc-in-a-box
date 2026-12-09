@@ -1,0 +1,15 @@
+# Honeypot accounts: login:x:password ('!' = denied password, '*' = any).
+# ASCII only: Cowrie reads this file as ASCII. Description - see sensor/README.md.
+root:x:!root
+root:x:!toor
+root:x:123456
+root:x:admin
+root:x:password
+root:x:12345678
+root:x:qwerty123
+admin:x:admin
+admin:x:1234
+user:x:user
+ubnt:x:ubnt
+pi:x:raspberry
+support:x:support

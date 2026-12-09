@@ -1,0 +1,14 @@
+id: recon_commands
+name: Выполнение команд разведки
+description: Атакующий собирает сведения о системе (ОС, процессор, пользователь, сеть).
+severity: medium
+mitre: [T1059.004, T1082, T1033]
+bdu: ["Угроза сбора информации о системе"]
+playbook: recon
+auto_ban: {enabled: false}
+condition:
+  type: single
+  filter:
+    source: cowrie
+    event_type: command.input
+    command: {re: '(\buname\b|\bwhoami\b|\bid\b|/proc/(cpuinfo|meminfo|version)|\blscpu\b|\bnproc\b|\bfree\b|\bhostname\b|\bifconfig\b|\bip\s+(a|addr)\b|\bw\b|\bps\b|cat\s+/etc/(passwd|shadow|os-release|issue))'}

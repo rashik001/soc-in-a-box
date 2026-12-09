@@ -1,0 +1,11 @@
+id: admin_ssh
+name: Реагирование на попытки входа в служебный SSH
+steps:
+  - title: Определить страну источника (GeoIP)
+    auto: geoip
+  - title: Собрать все события этого IP за 24 часа
+    auto: collect
+  - title: Убедиться, что вход по паролю отключён (только ключи)
+    hint: ssh -p 22022 root@сенсор → «Permission denied (publickey)».
+  - title: Проверить, что успешных входов (auth.success) с чужих IP не было
+  - title: Закрыть инцидент с выводом

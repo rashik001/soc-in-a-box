@@ -1,0 +1,13 @@
+id: web_recon
+name: Веб-разведка
+description: Запросы к «забытым» служебным файлам и панелям сайта-приманки (.env, .git, wp-login, phpMyAdmin, бэкапы).
+severity: medium
+mitre: [T1595.003]
+bdu: ["Угроза сбора информации о веб-приложении"]
+playbook: web
+auto_ban: {enabled: false}
+condition:
+  type: single
+  filter:
+    source: angie
+    uri: {re: '(/\.env|/\.git/|wp-login\.php|/wp-admin|phpmyadmin|/pma/|/admin|backup\.(zip|sql|tar)|/\.aws/|/config\.php|/server-status|\.\./)'}

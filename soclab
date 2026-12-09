@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+# soclab — управление SOC in a Box на сервере.
+set -euo pipefail
+DIR="${SOCLAB_DIR:-/opt/soclab}"
+SENV="$DIR/siem/.env"
+RAW="https://raw.githubusercontent.com/rashik001/soc-in-a-box/main/install.sh"
+
+die() { printf '\033[1;31m✗ %s\033[0m\n' "$*" >&2; exit 1; }
+need_root() { [ "$(id -u)" = 0 ] || die "Нужен root: sudo soclab $*"; }
+get() { sed -n "s/^$1=//p" "$SENV" | head -1; }
+set_kv() {  # set_kv KEY VALUE
+    if grep -q "^$1=" "$SENV"; then sed -i "s#^$1=.*#$1=$2#" "$SENV"; else echo "$1=$2" >> "$SENV"; fi
+}
+add_list() {  # add_list KEY value — добавить в список через запятую
+    local cur; cur="$(get "$1")"
+    case ",$cur," in *",$2,"*) echo "уже есть: $2"; return ;; esac
+    set_kv "$1" "${cur:+$cur,}$2"
+}
+reload_proxy() {
+    (cd "$DIR/siem" && python3 render_config.py >/dev/null && docker compose exec -T angie angie -s reload >/dev/null)
+}
+pubip() { curl -fsS4 --max-time 5 https://api.ipify.org 2>/dev/null || hostname -I | awk '{print $1}'; }
+
+cmd="${1:-help}"; shift || true
+case "$cmd" in
+    status)
+        if [ -f "$SENV" ]; then
+            echo "SIEM:"
+            (cd "$DIR/siem" && docker compose ps --format '  {{.Service}}: {{.Status}}')
+        fi
+        if [ -f "$DIR/sensor/docker-compose.yml" ] && docker ps >/dev/null 2>&1; then
+            echo "Приманки:"
+            (cd "$DIR/sensor" && docker compose ps --format '  {{.Service}}: {{.Status}}') || true
+        fi
+        printf 'Агент: %s\n' "$(systemctl is-active soclab-agent 2>/dev/null || echo нет)"
+        printf 'nftables: %s, забанено сейчас: %s\n' "$(systemctl is-active soclab-nft 2>/dev/null || echo нет)" \
+            "$(nft list set inet soclab banned4 2>/dev/null | grep -c expires || true)"
+        ;;
+    start)   need_root start; "$DIR/sensor/start.sh" ;;
+    stop)    need_root stop;  "$DIR/sensor/stop.sh" ;;
+    logs)
+        case "${1:-agent}" in
+            agent)  journalctl -u soclab-agent -f ;;
+            siem)   cd "$DIR/siem" && docker compose logs -f --tail 100 app ;;
+            cowrie) tail -f "$DIR/sensor/data/cowrie/log/cowrie.json" ;;
+            web)    tail -f "$DIR/sensor/data/angie/access.json" ;;
+            *) die "soclab logs [agent|siem|cowrie|web]" ;;
+        esac ;;
+    password)
+        need_root password
+        printf 'Логин: %s\nПароль (задан при установке): %s\n' "$(get ADMIN_LOGIN)" "$(get ADMIN_PASSWORD)" ;;
+    allow)
+        need_root allow; [ -n "${1:-}" ] || die "soclab allow <IP или подсеть>"
+        add_list ADMIN_ALLOW "$1"; reload_proxy
+        echo "Веб-интерфейс теперь открыт для: $(get ADMIN_ALLOW)" ;;
+    add-sensor)
+        need_root add-sensor; [ -n "${1:-}" ] || die "soclab add-sensor <IP сервера>"
+        add_list SENSOR_IPS "$1"; reload_proxy
+        echo "Сенсоры: $(get SENSOR_IPS)" ;;
+    connect)
+        need_root connect; [ -f "$SENV" ] || die "Эту команду запускают на сервере с SIEM"
+        [ -n "${1:-}" ] || die "soclab connect <IP подключаемого сервера> [имя]"
+        add_list SENSOR_IPS "$1"; reload_proxy
+        port="$(get UI_PORT)"; port="${port:-8443}"
+        echo "Выполните на сервере $1:"
+        echo
+        cert_args=()
+        if [ "$(get TLS_MODE)" = selfsigned ]; then
+            cert_args=(--cert-sha256 "$(openssl x509 -in "$DIR/siem/angie/certs/siem.crt" -noout -fingerprint -sha256 | cut -d= -f2)")
+        fi
+        printf '  curl -fsSL %q | sudo bash -s --' "$RAW"
+        printf ' %q' --agent --siem "https://$(get SIEM_DOMAIN):$port" --token "$(get INGEST_TOKEN)" --name "${2:-site-1}" "${cert_args[@]}"
+        printf '\n'
+        echo ;;
+    update)
+        need_root update
+        git -C "$DIR" pull -q --ff-only
+        [ -f "$SENV" ] && (cd "$DIR/siem" && python3 render_config.py >/dev/null && docker compose up -d --build)
+        systemctl restart soclab-agent
+        echo "Обновлено до $(git -C "$DIR" log -1 --format='%h %s')" ;;
+    uninstall)
+        need_root uninstall
+        read -r -p "Удалить SOC in a Box вместе с данными SIEM? [y/N] " a </dev/tty
+        [ "$a" = y ] || exit 0
+        systemctl disable --now soclab-agent soclab-nft 2>/dev/null || true
+        [ -f "$DIR/sensor/docker-compose.yml" ] && (cd "$DIR/sensor" && docker compose down 2>/dev/null) || true
+        [ -f "$SENV" ] && (cd "$DIR/siem" && docker compose down -v 2>/dev/null) || true
+        rm -f /etc/systemd/system/soclab-*.service /etc/nginx/conf.d/soclab-log.conf /etc/logrotate.d/soclab-nginx
+        command -v nginx >/dev/null && nginx -t 2>/dev/null && systemctl reload nginx || true
+        systemctl daemon-reload
+        rm -rf "$DIR" /var/lib/soclab-agent /usr/local/bin/soclab
+        echo "Удалено." ;;
+    *)
+        cat <<'EOF'
+soclab — управление SOC in a Box
+
+  status                 состояние SIEM, приманок, агента и банов
+  start | stop           включить / выключить приманки
+  logs [agent|siem|cowrie|web]   живые логи
+  password               логин и пароль администратора
+  allow <IP>             открыть веб-интерфейс ещё одному адресу
+  connect <IP> [имя]     подключить ваш сервер/сайт: выдаёт команду установки агента
+  add-sensor <IP>        разрешить сенсору с этим IP слать события
+  update                 обновиться из GitHub
+  uninstall              удалить всё
+EOF
+        ;;
+esac

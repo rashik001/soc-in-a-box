@@ -1,0 +1,8 @@
+# Сенсор: ansible-playbook sensor.yml
+- name: Сенсор — развёртывание с чистой Astra Linux CE
+  hosts: sensor
+  gather_facts: false
+  pre_tasks:
+    - import_tasks: tasks/pick_port.yml
+    - setup:
+  roles: [common, harden, docker, sensor]

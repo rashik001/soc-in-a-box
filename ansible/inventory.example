@@ -1,0 +1,10 @@
+# Скопируйте в ansible/inventory и поправьте адреса.
+# Первый запуск идёт по порту 22 (чистая система), дальше — 22022: плейбук определяет сам.
+[sensor]
+sensor1 ansible_host=203.0.113.10 sensor_name=sensor-1
+
+[siem]
+siem1 ansible_host=203.0.113.20
+
+[all:vars]
+ansible_user=root

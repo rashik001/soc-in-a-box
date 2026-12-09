@@ -1,0 +1,66 @@
+# SIEM: PostgreSQL + приложение + Angie (HTTPS reverse proxy).
+# Перед первым запуском: cp ../.env.example .env (заполнить) && python3 render_config.py
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    shm_size: 256m   # по умолчанию 64 МБ — мало для параллельных запросов и VACUUM
+    environment:
+      POSTGRES_DB: siem
+      POSTGRES_USER: siem
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?задайте DB_PASSWORD в .env}
+      TZ: Europe/Moscow
+    # Настройки под маленький VPS (1 vCPU / 2 ГБ)
+    command: >
+      postgres -c shared_buffers=128MB -c effective_cache_size=512MB -c work_mem=8MB
+               -c maintenance_work_mem=64MB -c max_connections=30 -c wal_compression=on
+               -c log_min_duration_statement=2000
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U siem -d siem"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    mem_limit: 600m
+    networks: [internal]
+
+  app:
+    build: .
+    image: soclab/siem:latest
+    restart: unless-stopped
+    env_file: ${SOCLAB_ENV_FILE:-.env}
+    environment:
+      DATABASE_URL: postgresql://siem:${DB_PASSWORD}@db:5432/siem
+    volumes:
+      - ./rules:/srv/siem/rules:ro          # правила — горячая перезагрузка
+      - ./playbooks:/srv/siem/playbooks:ro
+      - ./data:/srv/siem/data:ro            # база GeoIP
+    depends_on:
+      db: {condition: service_healthy}
+    mem_limit: 400m
+    networks: [internal]
+    logging: {driver: json-file, options: {max-size: "20m", max-file: "3"}}
+
+  angie:
+    image: ${ANGIE_IMAGE:-docker.angie.software/angie:1.10.3-alpine}
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./angie/generated:/etc/angie/http.d:ro   # конфиг генерирует render_config.py
+      - ./angie/certs:/etc/angie/certs:ro
+      - angie_acme:/var/lib/angie/acme
+    depends_on: [app]
+    mem_limit: 96m
+    networks: [internal, default]
+    logging: {driver: json-file, options: {max-size: "20m", max-file: "3"}}
+
+volumes:
+  pgdata:
+  angie_acme:
+
+networks:
+  internal:
+    internal: false

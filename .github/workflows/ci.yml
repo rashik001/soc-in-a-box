@@ -1,0 +1,12 @@
+name: CI
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: pip install -r siem/requirements.txt pytest
+      - run: cd siem && python -m pytest -q
+      - run: for script in install.sh soclab demo.sh sensor/start.sh sensor/stop.sh; do bash -n "$script" || exit; done

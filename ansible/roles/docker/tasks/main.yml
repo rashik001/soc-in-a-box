@@ -1,0 +1,64 @@
+# Docker Engine + плагин compose. Сначала пробуем пакет из репозитория Astra,
+# если его нет — статические бинарники с download.docker.com.
+- name: Установлен ли Docker
+  command: docker --version
+  register: _docker
+  changed_when: false
+  failed_when: false
+
+- name: Пробуем пакет docker.io из репозитория
+  apt: {name: docker.io, state: present}
+  register: _apt_docker
+  failed_when: false
+  when: _docker.rc != 0
+
+- name: Статическая установка Docker {{ docker_static_version }}
+  when: _docker.rc != 0 and (_apt_docker is failed or _apt_docker.failed | default(false))
+  block:
+    - name: Скачиваем архив
+      get_url:
+        url: "https://download.docker.com/linux/static/stable/x86_64/docker-{{ docker_static_version }}.tgz"
+        dest: /tmp/docker.tgz
+        mode: "0644"
+    - name: Распаковываем в /usr/local/bin
+      shell: tar -xzf /tmp/docker.tgz -C /tmp && install -m 0755 /tmp/docker/* /usr/local/bin/ && rm -rf /tmp/docker /tmp/docker.tgz
+    - name: Группа docker
+      group: {name: docker, system: true}
+    - name: Юниты systemd (containerd, docker.socket, docker.service)
+      template: {src: "{{ item }}.j2", dest: "/etc/systemd/system/{{ item }}", mode: "0644"}
+      loop: [containerd.service, docker.socket, docker.service]
+    - name: Перечитываем юниты
+      systemd: {daemon_reload: true}
+
+- name: Каталог /etc/docker (пакет Astra его не создаёт)
+  file: {path: /etc/docker, state: directory, mode: "0755"}
+
+- name: Настройки демона Docker
+  copy:
+    dest: /etc/docker/daemon.json
+    mode: "0644"
+    content: "{{ {'log-driver': 'json-file', 'log-opts': {'max-size': '20m', 'max-file': '3'},
+                  'registry-mirrors': docker_registry_mirrors, 'live-restore': true} | to_nice_json }}"
+  register: _daemon_json
+
+- name: Docker запущен
+  service: {name: docker, state: "{{ 'restarted' if _daemon_json is changed else 'started' }}", enabled: true}
+
+- name: Есть ли docker compose
+  command: docker compose version
+  register: _compose
+  changed_when: false
+  failed_when: false
+
+- name: Плагин compose {{ compose_version }}
+  when: _compose.rc != 0
+  block:
+    - file: {path: /usr/local/lib/docker/cli-plugins, state: directory, mode: "0755"}
+    - get_url:
+        url: "https://github.com/docker/compose/releases/download/{{ compose_version }}/docker-compose-linux-x86_64"
+        dest: /usr/local/lib/docker/cli-plugins/docker-compose
+        mode: "0755"
+
+- name: Проверка
+  command: docker compose version
+  changed_when: false

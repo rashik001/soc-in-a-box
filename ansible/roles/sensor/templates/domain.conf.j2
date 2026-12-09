@@ -1,0 +1,15 @@
+# Генерируется Ansible (роль sensor). Сайт-приманка на домене {{ honeypot_domain }}.
+# Сертификат выпускает и продлевает сам Angie (модуль ACME, проверка http-01 на порту 80).
+resolver 127.0.0.11 ipv6=off;
+acme_client le https://acme-v02.api.letsencrypt.org/directory;
+
+server {
+    listen 80;
+    listen 443 ssl;
+    server_name {{ ([honeypot_domain] + honeypot_domain_aliases | default([])) | join(' ') }};
+    acme le;
+    ssl_certificate     $acme_cert_le;
+    ssl_certificate_key $acme_cert_key_le;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    include /etc/angie/site.inc;
+}

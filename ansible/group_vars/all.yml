@@ -1,0 +1,30 @@
+# ===== Общие настройки лаборатории =====
+admin_ssh_port: 22022                 # настоящий SSH на обоих серверах (только ключ)
+admin_ssh_pubkey: "{{ lookup('file', '~/.ssh/id_ed25519.pub') }}"
+
+# Откуда разрешён веб-интерфейс SIEM (IP аналитиков). Можно подсети.
+admin_allow:
+  - 198.51.100.0/24                   # ← замените на свой IP (curl ifconfig.me)
+
+siem_ip: "{{ hostvars[groups['siem'][0]].ansible_host }}"
+sensor_ips: "{{ groups['sensor'] | map('extract', hostvars, 'ansible_host') | list }}"
+siem_domain: "{{ siem_ip | replace('.', '-') }}.sslip.io"   # sslip.io резолвит имя в IP — свой домен не нужен
+# Домен сайта-приманки (A-записи → IP сенсора). Пусто — сайт только по IP с самоподписанным сертификатом.
+honeypot_domain: ""                   # например portal.example.com (A-запись → IP сенсора)
+honeypot_domain_aliases: []
+tls_mode: acme                        # acme (Let's Encrypt через Angie) | selfsigned
+
+# Секреты генерируются один раз и хранятся на управляющей машине в ansible/secrets/ (в git не попадают)
+ingest_token: "{{ lookup('password', playbook_dir + '/secrets/ingest_token chars=hexdigits length=48') }}"
+db_password: "{{ lookup('password', playbook_dir + '/secrets/db_password chars=ascii_letters,digits length=32') }}"
+siem_admin_login: admin
+siem_admin_password: "{{ lookup('password', playbook_dir + '/secrets/siem_admin_password chars=ascii_letters,digits length=16') }}"
+retention_days: 30
+
+# Docker: если пакета docker.io в репозитории Astra нет — ставим статические бинарники
+docker_static_version: "27.5.1"
+compose_version: "v2.32.4"
+docker_registry_mirrors: ["https://mirror.gcr.io"]
+
+project_dir: /opt/soclab
+astra_frozen_release: "1.8.1"         # если репозиторий из образа хостера уже снят с зеркала

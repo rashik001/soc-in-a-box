@@ -1,0 +1,15 @@
+id: port_scan
+name: Сканирование портов
+description: С одного IP за 60 секунд пришли попытки соединения на 10 и более разных портов сенсора (по журналу nftables).
+severity: low
+mitre: [T1046]
+bdu: ["Угроза сканирования сети"]
+playbook: scan
+auto_ban: {enabled: false}
+condition:
+  type: threshold
+  filter: {source: nftables, event_type: net.connect}
+  distinct: dst_port
+  count: 10
+  window: 60
+  group_by: src_ip

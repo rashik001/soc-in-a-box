@@ -1,0 +1,60 @@
+# Приманки сенсора: Cowrie (SSH 22 / Telnet 23) и Angie (сайт 80/443).
+# Включение/выключение для демо — ./start.sh и ./stop.sh.
+name: soclab-sensor
+
+services:
+  cowrie:
+    image: ${COWRIE_IMAGE:-cowrie/cowrie:latest}
+    container_name: soclab-cowrie
+    restart: "no"                      # приманки включаются только вручную (start.sh)
+    ports:
+      - "22:2222"
+      - "23:2223"
+    volumes:
+      - ./cowrie/cowrie.cfg:/cowrie/cowrie-git/etc/cowrie.cfg:ro
+      - ./cowrie/userdb.txt:/cowrie/cowrie-git/etc/userdb.txt:ro
+      - ./data/cowrie/log:/cowrie/cowrie-git/var/log/cowrie
+      - ./data/cowrie/downloads:/cowrie/cowrie-git/var/lib/cowrie/downloads
+    networks: [cowrie_net]
+    # Изоляция: без привилегий, только чтение корневой ФС, лимиты ресурсов
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m,noexec
+      - /cowrie/cowrie-git/var/run:size=1m,uid=999,gid=999
+      - /cowrie/cowrie-git/var/lib/cowrie/tty:size=64m,noexec,uid=999,gid=999
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    mem_limit: 256m
+    pids_limit: 128
+    logging: {driver: json-file, options: {max-size: "10m", max-file: "2"}}
+
+  angie:
+    image: ${ANGIE_IMAGE:-docker.angie.software/angie:1.10.3-alpine}
+    container_name: soclab-angie
+    restart: "no"
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./angie/angie.conf:/etc/angie/angie.conf:ro
+      - ./angie/site.inc:/etc/angie/site.inc:ro
+      - ./angie/conf.d:/etc/angie/conf.d:ro
+      - angie_acme:/var/lib/angie/acme          # сертификаты Let's Encrypt для домена приманки
+      - ./angie/site:/srv/site:ro
+      - ./angie/certs:/etc/angie/certs:ro
+      - ./data/angie:/var/log/angie
+    networks: [web_net]
+    mem_limit: 96m
+    pids_limit: 64
+    logging: {driver: json-file, options: {max-size: "10m", max-file: "2"}}
+
+networks:
+  # Отдельная подсеть Cowrie: по ней nftables ограничивает исходящий трафик ханипота
+  cowrie_net:
+    driver: bridge
+    ipam: {config: [{subnet: 172.30.10.0/24}]}
+  web_net:
+    driver: bridge
+
+volumes:
+  angie_acme:

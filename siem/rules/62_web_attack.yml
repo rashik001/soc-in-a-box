@@ -1,0 +1,21 @@
+id: web_attack
+name: Попытка эксплуатации веб-приложения (SQLi/XSS/LFI/RCE)
+description: >
+  В адресе, теле запроса или полях формы сайта-приманки найдены характерные полезные нагрузки:
+  SQL-инъекция (UNION SELECT, ' OR 1=1, SLEEP(), information_schema), XSS (<script>, onerror=),
+  обход каталогов и чтение файлов (../, /etc/passwd), внедрение команд (;wget, $(...)) или сканер sqlmap.
+  Уязвимостей у приманки нет — запрос получает заглушку, а SIEM фиксирует саму попытку.
+severity: high
+mitre: [T1190]
+bdu: ["Угроза внедрения кода через веб-интерфейс (SQL-инъекция)"]
+playbook: web
+auto_ban: {enabled: true, duration: 3600}
+condition:
+  type: single
+  filter:
+    source: angie
+    any_of:
+      - {uri: {re: &payload '(union(\s|\+|%20|/\*.*?\*/)+(all(\s|\+|%20)+)?select|(%27|'')(\s|\+|%20)*(or|and)(\s|\+|%20)+[\w%''"]+(\s|\+|%20)*(=|%3d|like)|(sleep|benchmark|pg_sleep)(\s|%20)*(\(|%28)|information_schema|extractvalue(\(|%28)|updatexml(\(|%28)|waitfor(\s|\+|%20)+delay|(%3c|<)(\s|%20)*script|on(error|load)(\s|%20)*(=|%3d)|javascript:|\.\.(/|%2f)\.\.(/|%2f)|/etc/(passwd|shadow)|(;|%3b|\||%7c)(\s|\+|%20)*(wget|curl|cat|id|uname)(\s|\+|%20)|\$(\(|%28)|`(id|whoami|uname))'}}
+      - {raw.body: {re: *payload}}
+      - {username: {re: *payload}}
+      - {user_agent: {re: 'sqlmap|nikto|nuclei|acunetix|wpscan'}}

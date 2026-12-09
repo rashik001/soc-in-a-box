@@ -1,0 +1,18 @@
+# Последовательность: подбор, затем успешный вход тем же IP — пароль подобран
+id: bruteforce_success
+name: Успешный подбор пароля
+description: >
+  После неудачных попыток входа с того же IP в течение 10 минут последовал успешный вход.
+  Пример правила типа «последовательность».
+severity: high
+mitre: [T1110.001, T1078]
+bdu: ["Угроза подбора аутентификационной информации", "Угроза несанкционированного доступа"]
+playbook: compromise
+auto_ban: {enabled: false}
+condition:
+  type: sequence
+  steps:
+    - {source: cowrie, event_type: login.failed}
+    - {source: cowrie, event_type: login.success}
+  window: 600
+  group_by: src_ip

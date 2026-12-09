@@ -1,0 +1,14 @@
+id: web_login_bruteforce
+name: Подбор пароля к веб-панели
+description: 5 и более попыток входа в формы приманки (WordPress, phpMyAdmin, портал) с одного IP за 2 минуты.
+severity: medium
+mitre: [T1110.001]
+bdu: ["Угроза подбора аутентификационной информации"]
+playbook: bruteforce
+auto_ban: {enabled: true, duration: 900}
+condition:
+  type: threshold
+  filter: {source: angie, event_type: http.login_attempt}
+  count: 5
+  window: 120
+  group_by: src_ip

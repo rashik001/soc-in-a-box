@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Вход — SOC SIEM</title>
+  <link rel="stylesheet" href="/static/css/style.css">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%233fb6c8' d='M12 2 3 6v6c0 5 3.8 9.4 9 10 5.2-.6 9-5 9-10V6z'/%3E%3C/svg%3E">
+</head>
+<body>
+  <div class="login">
+    <form id="f">
+      <div class="brand" style="font-size:17px">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2 3 6v6c0 5 3.8 9.4 9 10 5.2-.6 9-5 9-10V6z"/></svg>
+        SOC-лаборатория · SIEM
+      </div>
+      <div class="muted" style="font-size:13px">Вход для аналитиков</div>
+      <input name="login" placeholder="Логин" autocomplete="username" required autofocus>
+      <input name="password" type="password" placeholder="Пароль" autocomplete="current-password" required>
+      <div class="err" id="err"></div>
+      <button class="btn pri" style="justify-content:center;padding:9px">Войти</button>
+    </form>
+  </div>
+  <script src="/static/js/login.js"></script>
+</body>
+</html>

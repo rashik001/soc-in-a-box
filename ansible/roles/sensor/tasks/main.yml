@@ -1,0 +1,102 @@
+# Сенсор: приманки (Cowrie + Angie), nftables, агент. Приманки НЕ запускаются —
+# их включают вручную ./start.sh (для демо). sensor_start_baits=true — включить сразу.
+- name: Собираем архив sensor/ на управляющей машине (без локальных данных и тестовых файлов)
+  shell: >
+    COPYFILE_DISABLE=1 tar --no-xattrs -czf /tmp/soclab-sensor.tgz -C {{ playbook_dir }}/.. --exclude='sensor/data'
+    --exclude='sensor/angie/certs' --exclude='sensor/.env' --exclude='sensor/docker-compose.local.yml'
+    --exclude='__pycache__' sensor
+  delegate_to: localhost
+  run_once: true
+  changed_when: false
+
+- name: Распаковываем в {{ project_dir }}
+  unarchive: {src: /tmp/soclab-sensor.tgz, dest: "{{ project_dir }}"}
+
+- name: Сайт-приманка на домене с сертификатом Let's Encrypt (если задан honeypot_domain)
+  template: {src: domain.conf.j2, dest: "{{ project_dir }}/sensor/angie/conf.d/domain.conf", mode: "0644"}
+  when: honeypot_domain | default('') | length > 0
+
+- name: Без домена — только сервер «по IP»
+  file: {path: "{{ project_dir }}/sensor/angie/conf.d/domain.conf", state: absent}
+  when: honeypot_domain | default('') | length == 0
+
+- name: Каталоги данных (Cowrie работает от uid 999)
+  file: {path: "{{ project_dir }}/sensor/{{ item.p }}", state: directory, owner: "{{ item.o }}", group: "{{ item.o }}", mode: "0750"}
+  loop:
+    - {p: data/cowrie/log, o: "999"}
+    - {p: data/cowrie/downloads, o: "999"}
+    - {p: data/angie, o: "0"}
+    - {p: angie/certs, o: "0"}
+
+- name: Самоподписанный сертификат сайта-приманки
+  command: >
+    openssl req -x509 -newkey rsa:2048 -nodes -days 825 -subj "/CN=portal.talika.local/O=Talika Logistic"
+    -keyout {{ project_dir }}/sensor/angie/certs/portal.key -out {{ project_dir }}/sensor/angie/certs/portal.crt
+  args: {creates: "{{ project_dir }}/sensor/angie/certs/portal.crt"}
+
+- name: Читается ли сертификат сайта контейнером Angie
+  file: {path: "{{ project_dir }}/sensor/angie/certs/portal.key", mode: "0644"}
+
+- name: Пересобираем сайт-приманку (свежие случайные «секреты» в .env/backup.zip)
+  command: python3 {{ project_dir }}/sensor/angie/build_site.py
+  changed_when: false
+
+- name: Сертификат SIEM (если самоподписанный)
+  copy: {content: "{{ hostvars[groups['siem'][0]].siem_cert | default('') }}", dest: "{{ project_dir }}/sensor/siem-ca.crt", mode: "0644"}
+  when: tls_mode == 'selfsigned'
+
+- name: Настройки сенсора (.env)
+  template: {src: sensor.env.j2, dest: "{{ project_dir }}/sensor/.env", mode: "0600"}
+  register: _env
+
+- name: Юниты systemd
+  copy:
+    src: "{{ project_dir }}/sensor/{{ item }}"
+    dest: "/etc/systemd/system/{{ item | basename }}"
+    remote_src: true
+    mode: "0644"
+  loop: [nft/soclab-nft.service, agent/soclab-agent.service]
+
+- name: Ротация логов приманок
+  copy:
+    dest: /etc/logrotate.d/soclab
+    mode: "0644"
+    content: |
+      {{ project_dir }}/sensor/data/angie/*.json {{ project_dir }}/sensor/data/angie/*.log {
+          daily
+          rotate 14
+          compress
+          delaycompress
+          missingok
+          notifempty
+          copytruncate
+      }
+
+- name: Таблица nftables (баны, журнал соединений, фаервол хоста)
+  systemd: {name: soclab-nft, state: restarted, enabled: true, daemon_reload: true}
+
+- name: Скачиваем образы приманок заранее (чтобы start.sh стартовал за секунды)
+  command: docker compose pull
+  args: {chdir: "{{ project_dir }}/sensor"}
+  register: _pull
+  changed_when: false
+  retries: 3
+  delay: 10
+  until: _pull.rc == 0
+
+- name: Агент
+  systemd: {name: soclab-agent, state: restarted, enabled: true}
+
+- name: Включаем приманки сразу
+  command: ./start.sh
+  args: {chdir: "{{ project_dir }}/sensor"}
+  when: sensor_start_baits | default(false) | bool
+
+- name: Проверка связи агента с SIEM
+  command: python3 agent/agent.py check
+  args: {chdir: "{{ project_dir }}/sensor"}
+  environment: {SOC_ENV: "{{ project_dir }}/sensor/.env"}
+  register: _check
+  changed_when: false
+
+- debug: {var: _check.stdout_lines}

@@ -1,0 +1,11 @@
+id: honeypot_login
+name: Успешный вход в ханипот
+description: Атакующий вошёл в эмулированную систему (SSH/Telnet). Дальше обычно идут разведка и загрузка ПО.
+severity: high
+mitre: [T1078]
+bdu: ["Угроза несанкционированного доступа с использованием учётных данных"]
+playbook: compromise
+auto_ban: {enabled: false}   # не баним сразу — хотим увидеть, что он будет делать
+condition:
+  type: single
+  filter: {source: cowrie, event_type: login.success}

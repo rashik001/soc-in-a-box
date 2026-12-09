@@ -1,0 +1,22 @@
+# секреты и локальные настройки
+.env
+.env.*
+!.env.example
+ansible/secrets/
+ansible/inventory
+sensor/siem-ca.crt
+# генерируются при установке
+docker-compose.override.yml
+siem/angie/generated/
+siem/angie/certs/
+sensor/angie/certs/
+sensor/data/
+sensor/nft/soclab.local.nft
+sensor/angie/conf.d/*.conf
+# мусор
+__pycache__/
+*.pyc
+.pytest_cache/
+.DS_Store
+
+sensor/angie/site/bait/

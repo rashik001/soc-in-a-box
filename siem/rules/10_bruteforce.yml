@@ -1,0 +1,19 @@
+# Брутфорс SSH/Telnet: много неудачных входов в ханипот с одного IP за короткое время
+id: bruteforce
+name: Брутфорс SSH/Telnet
+description: >
+  С одного IP пришло 5 и более неудачных попыток входа в SSH/Telnet ханипот за 60 секунд.
+  Типичное поведение ботов, подбирающих пароли по словарю.
+severity: medium
+mitre: [T1110.001]
+# Угроза по классификации БДУ ФСТЭК России (bdu.fstec.ru)
+bdu: ["Угроза подбора аутентификационной информации"]
+playbook: bruteforce
+auto_ban: {enabled: true, duration: 900}   # бан на 15 минут
+dedup_window: 3600
+condition:
+  type: threshold
+  filter: {source: cowrie, event_type: login.failed}
+  count: 5
+  window: 60
+  group_by: src_ip

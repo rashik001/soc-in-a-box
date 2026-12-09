@@ -1,0 +1,745 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SOC SIEM</title>
+  <link rel="stylesheet" href="/static/css/style.css?v=20261210a">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%233fb6c8' d='M12 2 3 6v6c0 5 3.8 9.4 9 10 5.2-.6 9-5 9-10V6z'/%3E%3C/svg%3E">
+  <script src="/static/vendor/chart.umd.min.js"></script>
+  <script src="/static/js/app.js?v=20261210a"></script>
+  <script defer src="/static/vendor/alpine.min.js"></script>
+</head>
+<body x-data="soc" x-cloak>
+
+<!-- ======================= шапка ======================= -->
+<header class="top">
+  <div class="brand">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2 3 6v6c0 5 3.8 9.4 9 10 5.2-.6 9-5 9-10V6z"/></svg>
+    <span>SOC-лаборатория</span>
+  </div>
+  <nav class="nav">
+    <a href="#/overview" :class="navOn('overview') && 'on'">Обзор</a>
+    <a href="#/integration" :class="navOn('integration') && 'on'">Интеграция</a>
+    <a href="#/events" :class="navOn('events') && 'on'">События</a>
+    <a href="#/incidents" :class="navOn('incidents') && 'on'">Инциденты<span class="count" x-show="stats.open_incidents" x-text="stats.open_incidents"></span></a>
+    <a href="#/rules" :class="navOn('rules') && 'on'">Правила</a>
+    <a href="#/metrics" :class="navOn('metrics') && 'on'">Метрики</a>
+    <a href="#/bans" :class="navOn('bans') && 'on'">Блокировки</a>
+    <a href="#/audit" :class="navOn('audit') && 'on'" x-show="user?.role === 'admin'">Аудит</a>
+  </nav>
+  <div class="spacer"></div>
+  <span class="pill" :title="sensor ? 'Последний heartbeat: ' + fmt.dt(sensor.last_heartbeat) : 'Сенсор ещё не подключался'">
+    <span class="dot" :class="!sensor || !sensor.online ? 'off' : (sensor.baits_up ? 'on' : 'warn')"></span>
+    <span x-text="!sensor ? 'проверка сенсора…' : !sensor.online ? 'сенсор офлайн' : sensor.baits_up ? 'приманки включены' : 'приманки выключены'"></span>
+  </span>
+  <span class="pill" :title="wsOk ? 'Обновления в реальном времени подключены' : 'Переподключение…'">
+    <span class="dot" :class="wsOk ? 'on' : 'off'"></span><span class="lbl" x-text="wsOk ? 'онлайн' : 'нет связи'"></span>
+  </span>
+  <span class="muted nowrap who" x-text="user?.login"></span>
+  <button class="btn sm ghost" @click="logout()">Выйти</button>
+</header>
+
+<main>
+  <div class="err" x-show="error" x-text="error" style="margin-bottom:12px"></div>
+
+  <!-- ======================= ОБЗОР ======================= -->
+  <template x-if="route === 'overview'">
+    <div>
+      <div class="kpis">
+        <div class="kpi timer">
+          <div class="v" x-text="fmt.clock(elapsed)"></div>
+          <div class="l" x-text="epochLabel"></div>
+        </div>
+        <div class="kpi">
+          <div class="v" x-text="stats.first_attack_sec != null ? fmt.dur(stats.first_attack_sec) : 'ждём…'"></div>
+          <div class="l">первая атака после включения</div>
+        </div>
+        <div class="kpi"><div class="v" id="k-events" x-text="fmt.num(stats.events)"></div><div class="l">событий</div></div>
+        <div class="kpi"><div class="v" x-text="fmt.num(stats.unique_ips)"></div><div class="l">уникальных IP</div></div>
+        <div class="kpi" :class="stats.open_incidents && 'alert'"><div class="v" id="k-incidents" x-text="fmt.num(stats.incidents)"></div><div class="l">инцидентов</div><div class="sub" x-text="'открыто: ' + fmt.num(stats.open_incidents)"></div></div>
+        <div class="kpi"><div class="v" id="k-active_bans" x-text="fmt.num(stats.active_bans)"></div><div class="l">активных банов</div><div class="sub" x-text="'всего за период: ' + fmt.num(stats.bans)"></div></div>
+      </div>
+
+      <div class="grid g-ov">
+        <div class="stack">
+          <div class="panel">
+            <h2>Источники атак на карте</h2>
+            <div id="map" class="map"></div>
+          </div>
+          <div class="panel">
+            <h2>События по минутам (последний час)</h2>
+            <div class="chart-box"><canvas id="ovChart"></canvas></div>
+          </div>
+        </div>
+        <div class="stack">
+          <div class="panel">
+            <h2>Открытые инциденты</h2>
+            <template x-if="!ov.hot.length"><div class="empty">Открытых инцидентов нет</div></template>
+            <template x-for="i in ov.hot" :key="i.id">
+              <a :href="'#/incidents/' + i.id" class="row" style="padding:6px 0;border-bottom:1px solid var(--line);color:var(--text);text-decoration:none;flex-wrap:nowrap">
+                <span class="sev" :class="i.severity" x-text="SEV_RU[i.severity]"></span>
+                <span class="grow" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" x-text="'#' + i.id + ' ' + i.title"></span>
+                <span class="dim nowrap" x-text="fmt.time(i.created_at)"></span>
+              </a>
+            </template>
+          </div>
+          <div class="panel">
+            <h2>Лента событий</h2>
+            <div class="feed">
+              <template x-if="!ov.recent.length"><div class="empty">Событий пока нет</div></template>
+              <template x-for="e in ov.recent" :key="e.id">
+                <div class="it" :class="e._fresh && 'fresh'">
+                  <span class="dim" x-text="fmt.time(e.ts)"></span>
+                  <span class="s"><span class="src" :class="e.source" x-text="e.source"></span></span>
+                  <a class="ip" href="#" @click.prevent="evFilter('src_ip', e.src_ip)" x-text="e.src_ip" :title="countryName(e.country)"></a>
+                  <span class="what" :title="evText(e)"><span class="muted" x-text="TYPE_RU[e.event_type] || e.event_type"></span> <span x-text="evText(e)"></span></span>
+                </div>
+              </template>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </template>
+
+
+  <!-- ======================= ИНТЕГРАЦИЯ ======================= -->
+  <template x-if="route === 'integration' && ig.s">
+    <div>
+      <div class="row" style="margin-bottom:6px">
+        <h1 class="grow" style="margin:0">Интеграция: сенсор → SIEM → реагирование</h1>
+        <span class="muted" x-text="'SIEM работает ' + fmt.dur((now + clockSkew - new Date(ig.s.flow.started_at)) / 1000)"></span>
+      </div>
+      <p class="muted" style="margin-top:0">Каждый блок подсвечивается, когда через него проходят данные. Цифры — с момента запуска SIEM (и за последние 5 минут).</p>
+
+      <div class="flow">
+        <!-- 1. Сенсор -->
+        <div class="stage" :class="pulse.sensor && 'pulse'">
+          <div class="st-n">1</div>
+          <div class="st-t">Сенсор (приманки)</div>
+          <div class="st-sub" x-text="ig.sensor ? ig.sensor.name + ' · ' + (ig.sensor.ip || '') : 'нет данных'"></div>
+          <ul class="st-list">
+            <li><span class="dot" :class="ig.sensor?.baits_up ? 'on' : 'warn'"></span>Cowrie — SSH :22, Telnet :23</li>
+            <li><span class="dot" :class="ig.sensor?.baits_up ? 'on' : 'warn'"></span>Angie — сайт :80 / :443</li>
+            <li><span class="dot" :class="ig.sensor?.online ? 'on' : 'off'"></span>nftables — журнал SYN, баны</li>
+            <li><span class="dot" :class="ig.sensor?.online ? 'on' : 'off'"></span>sshd :22022 — auth.log</li>
+          </ul>
+        </div>
+        <div class="arrow"><span>логи</span></div>
+        <!-- 2. Агент -->
+        <div class="stage" :class="pulse.agent && 'pulse'">
+          <div class="st-n">2</div>
+          <div class="st-t">Агент сенсора</div>
+          <div class="st-sub">Python, systemd · хвосты логов → пачки</div>
+          <div class="st-m"><b x-text="fmt.num(ig.sensor?.info?.sent)"></b> отправлено записей</div>
+          <div class="st-m"><b x-text="fmt.num(ig.sensor?.info?.queue ?? 0)"></b> в очереди · <b x-text="spoolText()"></b> на диске</div>
+          <div class="st-m dim" x-text="ig.sensor ? 'heartbeat ' + ago(ig.sensor.last_heartbeat) : 'heartbeat не было'"></div>
+        </div>
+        <div class="arrow"><span>HTTPS + токен</span></div>
+        <!-- 3. Приём -->
+        <div class="stage" :class="pulse.ingest && 'pulse'">
+          <div class="st-n">3</div>
+          <div class="st-t">Приём</div>
+          <div class="st-sub">Angie → POST /api/ingest</div>
+          <div class="st-m"><b x-text="fmt.num(ig.s.flow.batches)"></b> пачек · <b x-text="fmt.num(ig.s.flow.records)"></b> записей</div>
+          <div class="st-m dim" x-text="ig.s.flow.last_batch_at ? 'последняя: ' + ig.s.flow.last_batch_size + ' зап., ' + ago(ig.s.flow.last_batch_at) : 'пачек ещё не было'"></div>
+        </div>
+        <div class="arrow"><span>сырые строки</span></div>
+        <!-- 4. Нормализация -->
+        <div class="stage" :class="pulse.norm && 'pulse'">
+          <div class="st-n">4</div>
+          <div class="st-t">Нормализация</div>
+          <div class="st-sub">парсер на каждый источник + GeoIP</div>
+          <div class="st-m"><b x-text="fmt.num(ig.s.flow.events)"></b> событий в единой схеме</div>
+          <div class="st-m"><b x-text="fmt.num(sumSkipped())"></b> служебных записей отброшено</div>
+          <div class="st-m dim" x-text="'задержка доставки ' + delayText()"></div>
+        </div>
+        <div class="arrow"><span>события</span></div>
+        <!-- 5. Корреляция -->
+        <div class="stage" :class="pulse.corr && 'pulse'">
+          <div class="st-n">5</div>
+          <div class="st-t">Корреляция</div>
+          <div class="st-sub">правила YAML, окна в памяти</div>
+          <div class="st-m"><b x-text="ig.s.rules.enabled + ' / ' + ig.s.rules.total"></b> правил включено</div>
+          <div class="st-m"><b x-text="fmt.num(ig.s.rules.windows)"></b> активных окон (IP под наблюдением)</div>
+          <div class="st-m"><b x-text="fmt.num(ig.s.flow.hits)"></b> срабатываний</div>
+        </div>
+        <div class="arrow"><span>срабатывания</span></div>
+        <!-- 6. Инциденты -->
+        <div class="stage" :class="pulse.inc && 'pulse alert'">
+          <div class="st-n">6</div>
+          <div class="st-t">Инциденты и плейбуки</div>
+          <div class="st-sub">дедупликация, автошаги</div>
+          <div class="st-m"><b x-text="fmt.num(ig.s.db.incidents5)"></b> новых за 5 мин · <b x-text="fmt.num(ig.s.db.open)"></b> открыто</div>
+          <div class="st-m"><b x-text="fmt.num(ig.s.db.auto_steps5)"></b> автошагов за 5 мин</div>
+        </div>
+        <div class="arrow"><span>бан</span></div>
+        <!-- 7. Реагирование -->
+        <div class="stage" :class="pulse.ban && 'pulse alert'">
+          <div class="st-n">7</div>
+          <div class="st-t">Реагирование</div>
+          <div class="st-sub">GET /api/bans → nftables сенсора</div>
+          <div class="st-m"><b x-text="fmt.num(ig.s.db.bans_active)"></b> активных банов · <b x-text="fmt.num(ig.s.db.bans5)"></b> за 5 мин</div>
+          <div class="st-m dim" x-text="ig.sensor?.info?.bans_synced_at ? 'агент применил ' + ago(ig.sensor.info.bans_synced_at) : 'агент баны ещё не забирал'"></div>
+        </div>
+      </div>
+      <div class="loop" :class="pulse.ban && 'pulse'">↺ Баны возвращаются на сенсор: агент раз в 4 с забирает список и кладёт IP в nftables-set с таймаутом — пакеты на порты 22/23/80/443 отбрасываются ещё до Docker. Порт 22022 не затрагивается.</div>
+
+      <div class="panel tbl-wrap" style="margin-top:14px;padding:0">
+        <h2 style="padding:14px 14px 0">Источники событий</h2>
+        <table>
+          <thead><tr><th>Источник</th><th>Что это</th><th class="right">Принято</th><th class="right">Разобрано</th><th class="right">Отброшено</th><th class="right">За 5 мин</th><th class="right">IP за 5 мин</th><th>Последнее</th><th class="right">Задержка</th></tr></thead>
+          <tbody>
+            <template x-for="src in ['cowrie','angie','nftables','auth','system']" :key="src">
+              <tr :class="pulse['src_' + src] && 'fresh'">
+                <td><span class="src" :class="src" x-text="src"></span></td>
+                <td class="muted" x-text="SRC_RU[src]"></td>
+                <td class="right mono" x-text="fmt.num(ig.s.flow.sources[src]?.received ?? 0)"></td>
+                <td class="right mono" x-text="fmt.num(ig.s.flow.sources[src]?.parsed ?? 0)"></td>
+                <td class="right mono dim" x-text="fmt.num(ig.s.flow.sources[src]?.skipped ?? 0)"></td>
+                <td class="right mono" x-text="fmt.num(srcDb(src).n5 ?? 0)"></td>
+                <td class="right mono" x-text="fmt.num(srcDb(src).ips5 ?? 0)"></td>
+                <td class="nowrap" x-text="srcDb(src).last_ts ? ago(srcDb(src).last_ts) : '—'"></td>
+                <td class="right mono" x-text="ig.s.flow.sources[src]?.delay_ms != null ? fmt.dur(ig.s.flow.sources[src].delay_ms / 1000) : '—'"></td>
+              </tr>
+            </template>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="panel" style="margin-top:14px">
+        <div class="row" style="margin-bottom:10px">
+          <h2 class="grow" style="margin:0" x-text="ig.trace ? 'Путь события #' + ig.trace.event.id : 'Путь события'"></h2>
+          <label class="row muted" style="gap:6px"><input type="checkbox" x-model="ig.follow"> следить за новыми инцидентами</label>
+          <button class="btn sm" @click="loadTrace()">Самое свежее</button>
+        </div>
+        <template x-if="!ig.trace"><div class="empty">Инцидентов ещё нет — путь появится после первой атаки</div></template>
+        <template x-if="ig.trace">
+          <div class="trace">
+            <div class="tr-step">
+              <div class="tr-h"><span class="st-n">1</span> Строка лога на сенсоре <span class="src" :class="ig.trace.event.source" x-text="ig.trace.event.source"></span></div>
+              <pre class="code tr-code" x-text="JSON.stringify(ig.trace.raw, null, 2)"></pre>
+            </div>
+            <div class="tr-step">
+              <div class="tr-h"><span class="st-n">2</span> Нормализованное событие</div>
+              <dl class="kv kv-sm">
+                <template x-for="[k, v] in traceFields()" :key="k">
+                  <div class="kv-row"><dt x-text="k"></dt><dd class="mono" x-text="v"></dd></div>
+                </template>
+              </dl>
+            </div>
+            <div class="tr-step">
+              <div class="tr-h"><span class="st-n">3</span> Корреляция → инциденты</div>
+              <template x-for="i in ig.trace.incidents" :key="i.id">
+                <a class="tr-inc" :href="'#/incidents/' + i.id">
+                  <div class="row" style="gap:6px"><span class="sev" :class="i.severity" x-text="SEV_RU[i.severity]"></span><b x-text="'#' + i.id"></b> <span x-text="i.rule ? i.rule.name : i.rule_id"></span></div>
+                  <div class="dim" style="font-size:12px" x-text="i.rule ? 'условие: ' + condRu(i.rule.type) + ' · ' + i.rule.mitre.join(', ') : ''"></div>
+                  <div class="dim" style="font-size:12px" x-text="'MTTD ' + fmt.dur((new Date(i.created_at) - new Date(i.first_event_at)) / 1000)"></div>
+                </a>
+              </template>
+              <template x-if="!ig.trace.incidents.length"><div class="empty">Это событие не вызвало инцидентов</div></template>
+            </div>
+            <div class="tr-step">
+              <div class="tr-h"><span class="st-n">4</span> Реагирование</div>
+              <template x-for="i in ig.trace.incidents" :key="'s' + i.id">
+                <ul class="steps">
+                  <template x-for="s in i.steps" :key="s.step_no">
+                    <li :class="s.done && 'done'" style="padding:4px 0"><span x-text="s.done ? '✓' : '○'" :style="s.done ? 'color:var(--ok)' : 'color:var(--dim)'"></span><div><div class="t" x-text="s.title"></div><div class="res" x-text="stepResult(s.result)"></div></div></li>
+                  </template>
+                </ul>
+              </template>
+              <template x-for="b in ig.trace.bans" :key="'b' + b.id">
+                <div class="tr-ban" x-text="(b.revoked_at ? 'бан снят: ' : 'бан до ' + fmt.dt(b.expires_at) + ': ') + b.ip"></div>
+              </template>
+            </div>
+          </div>
+        </template>
+      </div>
+    </div>
+  </template>
+
+  <!-- ======================= СОБЫТИЯ ======================= -->
+  <template x-if="route === 'events'">
+    <div>
+      <h1>События</h1>
+      <form class="filters" @submit.prevent="ev.page = 1; loadEvents()">
+        <select x-model="ev.f.source" @change="ev.f.event_type = ''; ev.page = 1; loadEvents()">
+          <option value="">все источники</option>
+          <template x-for="s in ['cowrie','angie','nftables','auth','system']"><option :value="s" x-text="s"></option></template>
+        </select>
+        <select x-model="ev.f.event_type" @change="ev.page = 1; loadEvents()">
+          <option value="">все типы</option>
+          <template x-for="t in evTypes()"><option :value="t" x-text="(TYPE_RU[t] || t) + ' (' + t + ')'"></option></template>
+        </select>
+        <input x-model="ev.f.src_ip" placeholder="IP или подсеть" size="16">
+        <input x-model="ev.f.country" placeholder="Страна (RU)" size="10" maxlength="2">
+        <input x-model="ev.f.q" placeholder="Поиск: логин, пароль, команда, URI…" class="grow" style="min-width:200px">
+        <button class="btn pri">Найти</button>
+        <button class="btn" type="button" @click="evReset()">Сбросить</button>
+        <button class="btn" type="button" @click="evExport()">CSV</button>
+      </form>
+      <div class="row muted" style="margin-bottom:8px">
+        <span x-text="'Найдено: ' + fmt.num(ev.total) + (ev.capped ? '+' : '')"></span>
+        <template x-if="ev.f.session_id"><span class="tag" x-text="'сессия ' + ev.f.session_id"></span></template>
+        <button class="btn sm" x-show="ev.fresh" @click="loadEvents()" x-text="'Новых событий: ' + ev.fresh + ' — обновить'"></button>
+      </div>
+      <div class="panel tbl-wrap" style="padding:0">
+        <table>
+          <thead><tr><th>Время</th><th>Источник</th><th>Тип</th><th>IP</th><th>Страна</th><th>Порт</th><th>Подробности</th></tr></thead>
+          <tbody>
+            <template x-for="e in ev.items" :key="e.id">
+              <tr class="click" @click="evOpen(e.id)">
+                <td class="nowrap mono" x-text="fmt.dt(e.ts)"></td>
+                <td><span class="src" :class="e.source" x-text="e.source"></span></td>
+                <td class="nowrap" x-text="TYPE_RU[e.event_type] || e.event_type"></td>
+                <td class="mono nowrap"><a href="#" @click.prevent.stop="evFilter('src_ip', e.src_ip)" x-text="e.src_ip"></a></td>
+                <td class="nowrap" x-text="e.country || ''" :title="countryName(e.country)"></td>
+                <td class="mono" x-text="e.dst_port ?? ''"></td>
+                <td class="trunc mono" x-text="evText(e)" :title="evText(e)"></td>
+              </tr>
+            </template>
+          </tbody>
+        </table>
+        <template x-if="!ev.items.length"><div class="empty">Ничего не найдено</div></template>
+      </div>
+      <div class="pager">
+        <button class="btn sm" :disabled="ev.page <= 1" @click="ev.page--; loadEvents()">← Назад</button>
+        <span class="muted" x-text="'стр. ' + ev.page + ' из ' + evPages"></span>
+        <button class="btn sm" :disabled="ev.page >= evPages" @click="ev.page++; loadEvents()">Вперёд →</button>
+      </div>
+    </div>
+  </template>
+
+  <!-- ======================= ИНЦИДЕНТЫ: список ======================= -->
+  <template x-if="route === 'incidents'">
+    <div>
+      <h1>Инциденты</h1>
+      <div class="filters">
+        <select x-model="inc.f.status" @change="inc.page = 1; loadIncidents()">
+          <option value="open">открытые</option><option value="">все</option>
+          <option value="new">новые</option><option value="in_progress">в работе</option>
+          <option value="closed">закрытые</option><option value="false_positive">ложные</option>
+        </select>
+        <select x-model="inc.f.severity" @change="inc.page = 1; loadIncidents()">
+          <option value="">любая критичность</option>
+          <template x-for="s in ['critical','high','medium','low']"><option :value="s" x-text="SEV_RU[s]"></option></template>
+        </select>
+        <select x-model="inc.f.rule_id" @change="inc.page = 1; loadIncidents()">
+          <option value="">все правила</option>
+          <template x-for="r in rules.rules"><option :value="r.id" x-text="r.name"></option></template>
+        </select>
+        <input x-model="inc.f.src_ip" placeholder="IP" size="16" @keydown.enter="inc.page = 1; loadIncidents()">
+        <span class="muted" x-text="'Всего: ' + fmt.num(inc.total)"></span>
+      </div>
+      <div class="panel tbl-wrap" style="padding:0">
+        <table>
+          <thead><tr><th>#</th><th>Критичность</th><th>Статус</th><th>Инцидент</th><th>Страна</th><th>Событий</th><th>Создан</th><th>MTTD</th><th>Ответственный</th></tr></thead>
+          <tbody>
+            <template x-for="i in inc.items" :key="i.id">
+              <tr class="click" @click="location.hash = '#/incidents/' + i.id">
+                <td class="mono" x-text="i.id"></td>
+                <td><span class="sev" :class="i.severity" x-text="SEV_RU[i.severity]"></span></td>
+                <td><span class="st" :class="i.status" x-text="STATUS_RU[i.status]"></span></td>
+                <td x-text="i.title"></td>
+                <td x-text="i.country || ''" :title="countryName(i.country)"></td>
+                <td class="mono" x-text="i.event_count"></td>
+                <td class="nowrap" x-text="fmt.dt(i.created_at)"></td>
+                <td class="nowrap mono"><span x-text="fmt.dur(incMttd(i))"></span><div class="dim" style="font-size:11.5px" x-show="i.siem_sec != null && incMttd(i) - i.siem_sec > 60" x-text="'в SIEM ' + fmt.dur(i.siem_sec) + ', остальное — очередь доставки'"></div></td>
+                <td x-text="i.assignee_login || '—'"></td>
+              </tr>
+            </template>
+          </tbody>
+        </table>
+        <template x-if="!inc.items.length"><div class="empty">Инцидентов нет</div></template>
+      </div>
+      <div class="pager">
+        <button class="btn sm" :disabled="inc.page <= 1" @click="inc.page--; loadIncidents()">← Назад</button>
+        <span class="muted" x-text="'стр. ' + inc.page + ' из ' + incPages"></span>
+        <button class="btn sm" :disabled="inc.page >= incPages" @click="inc.page++; loadIncidents()">Вперёд →</button>
+      </div>
+    </div>
+  </template>
+
+  <!-- ======================= ИНЦИДЕНТ: карточка ======================= -->
+  <template x-if="route === 'card' && card">
+    <div>
+      <div class="card-head">
+        <a href="#/incidents" class="btn sm ghost">← Все инциденты</a>
+        <span class="sev" :class="card.incident.severity" x-text="SEV_RU[card.incident.severity]"></span>
+        <span class="st" :class="card.incident.status" x-text="STATUS_RU[card.incident.status]"></span>
+        <h1 class="grow" x-text="'#' + card.incident.id + ' ' + card.incident.title"></h1>
+        <div class="row">
+          <button class="btn warn" :disabled="busy" x-show="card.incident.status === 'new'" @click="setStatus('in_progress')">Взять в работу</button>
+          <button class="btn ok" :disabled="busy" x-show="['new','in_progress'].includes(card.incident.status)" @click="setStatus('closed')">Закрыть</button>
+          <button class="btn" :disabled="busy" x-show="['new','in_progress'].includes(card.incident.status)" @click="setStatus('false_positive')">Ложное срабатывание</button>
+          <button class="btn" :disabled="busy" x-show="['closed','false_positive'].includes(card.incident.status)" @click="setStatus('new')">Переоткрыть</button>
+        </div>
+      </div>
+
+      <div class="grid g-2">
+        <div class="stack">
+          <div class="panel story" x-data="{ st: null }" x-effect="st = attackStory(card)">
+            <h2>Что делал атакующий</h2>
+            <template x-if="st">
+              <ol class="story-list">
+                <li x-show="st.scans">Сканировал порты сенсора: <b x-text="st.scans"></b> попыток подключения.</li>
+                <li x-show="st.failed">Подбирал пароль: <b x-text="st.failed"></b> неудачных попыток входа.</li>
+                <li x-show="st.creds.length">Вошёл в ловушку с логином и паролем: <template x-for="c in st.creds"><span class="tag" x-text="c"></span></template></li>
+                <li x-show="st.cmds.length">
+                  Выполнил команды:
+                  <ul class="cmds">
+                    <template x-for="c in st.cmds.slice(0, 12)"><li><code x-text="c.text"></code> <span class="kind" x-show="c.kind" x-text="c.kind"></span></li></template>
+                  </ul>
+                  <div class="dim" x-show="st.cmds.length > 12" x-text="'…и ещё ' + (st.cmds.length - 12) + ' команд (все — в таблице событий ниже)'"></div>
+                </li>
+                <li x-show="st.hexWrites">Записывал на «сервер» двоичный файл по кусочкам командой <code>echo -ne "\x7f\x45…"</code>: <b x-text="st.hexWrites"></b> команд. Так ботнеты вроде Mirai заносят свою программу, когда на устройстве нет wget и curl.</li>
+                <li x-show="st.urls.length">Пытался скачать файлы отсюда:
+                  <ul class="cmds"><template x-for="u in st.urls"><li><code x-text="u"></code></li></template></ul>
+                </li>
+                <li x-show="st.files">Ловушка сохранила <b x-text="st.files"></b> файлов. Они не запускаются, по их SHA-256 можно проверить, что это за программа (VirusTotal).</li>
+                <li x-show="st.web">Обращался к сайту-приманке: <b x-text="st.web"></b> запросов, например <template x-for="u in st.webPaths"><span class="tag" x-text="u"></span></template></li>
+              </ol>
+            </template>
+          </div>
+
+          <div class="panel">
+            <h2>Сведения</h2>
+            <dl class="kv">
+              <dt>Правило</dt><dd><a href="#/rules" x-text="card.rule.name"></a> <span class="dim mono" x-text="'(' + card.rule.id + ')'"></span></dd>
+              <dt>Описание</dt><dd x-text="card.rule.description || '—'"></dd>
+              <dt>MITRE ATT&amp;CK</dt><dd><template x-for="t in card.rule.mitre || []"><a class="tag" :href="mitreUrl(t)" target="_blank" rel="noopener" x-text="t"></a></template></dd>
+              <dt>БДУ ФСТЭК</dt><dd><template x-for="b in card.rule.bdu || []"><span class="tag" x-text="b"></span></template></dd>
+              <dt>Источник</dt><dd><a class="mono" href="#" @click.prevent="evFilter('src_ip', card.incident.src_ip)" x-text="card.incident.src_ip"></a> <span class="muted" x-text="card.incident.country ? '· ' + countryName(card.incident.country) : ''"></span></dd>
+              <dt>Первое событие</dt><dd x-text="fmt.dt(card.incident.first_event_at)"></dd>
+              <dt>Создан</dt><dd><span x-text="fmt.dt(card.incident.created_at)"></span> <span class="muted" x-text="'· MTTD ' + fmt.dur(incMttd(card.incident))"></span>
+                <div class="dim" style="font-size:12.5px" x-show="card.incident.siem_sec != null && incMttd(card.incident) - card.incident.siem_sec > 60" x-text="'SIEM обнаружила за ' + fmt.dur(card.incident.siem_sec) + ' после получения события; остальное время события ждали в очереди агента'"></div></dd>
+              <dt>Взят в работу</dt><dd x-text="fmt.dt(card.incident.taken_at)"></dd>
+              <dt>Закрыт</dt><dd><span x-text="fmt.dt(card.incident.closed_at)"></span> <span class="muted" x-show="card.incident.closed_at" x-text="'· MTTR ' + fmt.dur(incMttr(card.incident))"></span></dd>
+              <dt>Срабатываний</dt><dd x-text="card.incident.hit_count + ' (событий: ' + card.incident.event_count + ')'"></dd>
+              <dt>Ответственный</dt>
+              <dd>
+                <select @change="assign($event.target.value)">
+                  <option value="">— не назначен —</option>
+                  <template x-for="u in users"><option :value="u.id" :selected="u.id === card.incident.assignee_id" x-text="u.display_name ? u.display_name + ' (' + u.login + ')' : u.login"></option></template>
+                </select>
+              </dd>
+              <template x-if="card.incident.resolution"><dt>Вывод</dt></template>
+              <template x-if="card.incident.resolution"><dd x-text="card.incident.resolution"></dd></template>
+            </dl>
+          </div>
+
+          <div class="panel" x-show="card.artifacts.length">
+            <h2>Скачанные файлы (не исполняются)</h2>
+            <template x-for="a in (showAllFiles ? card.artifacts : card.artifacts.slice(0, 3))">
+              <div style="padding:6px 0;border-bottom:1px solid var(--line)">
+                <div class="mono trunc" x-show="/:\/\//.test(a.url || '')" x-text="'откуда: ' + a.url"></div>
+                <div class="hash"><span class="muted">SHA-256:</span> <a target="_blank" rel="noopener" :href="'https://www.virustotal.com/gui/file/' + a.sha256" x-text="a.sha256"></a></div>
+                <div class="dim" style="font-size:12px" x-text="(a.size != null ? 'размер: ' + a.size + ' байт · ' : '') + 'встречался: ' + a.times_seen + ' раз'"></div>
+              </div>
+            </template>
+            <button class="btn sm" style="margin-top:8px" x-show="card.artifacts.length > 3" @click="showAllFiles = !showAllFiles" x-text="showAllFiles ? 'Свернуть' : 'Показать все (' + card.artifacts.length + ')'"></button>
+          </div>
+
+          <div class="panel">
+            <h2>Комментарии</h2>
+            <template x-for="c in card.comments" :key="c.id">
+              <div class="comment">
+                <div class="muted" style="font-size:12px" x-text="(c.display_name || c.login) + ' · ' + fmt.dt(c.created_at)"></div>
+                <div x-text="c.text" style="white-space:pre-wrap"></div>
+              </div>
+            </template>
+            <textarea rows="3" x-model="commentText" placeholder="Комментарий аналитика…"></textarea>
+            <div style="margin-top:8px"><button class="btn pri" :disabled="busy || !commentText.trim()" @click="addComment()">Добавить</button></div>
+          </div>
+        </div>
+
+        <div class="stack">
+          <div class="panel">
+            <h2>Плейбук</h2>
+            <template x-if="!card.steps.length"><div class="empty">Плейбук не задан</div></template>
+            <ul class="steps">
+              <template x-for="s in card.steps" :key="s.step_no">
+                <li :class="s.done && 'done'">
+                  <input type="checkbox" :checked="s.done" :disabled="busy" @change="toggleStep(s)">
+                  <div class="grow">
+                    <div><span class="t" x-text="s.step_no + '. ' + s.title"></span><span class="auto" x-show="s.auto" x-text="'авто: ' + s.auto"></span></div>
+                    <div class="dim" style="font-size:12.5px" x-show="s.hint" x-text="s.hint"></div>
+                    <div class="res" x-show="s.result" x-text="stepResult(s.result)"></div>
+                    <div class="res" x-show="s.done_by_login" x-text="'отметил ' + s.done_by_login + ', ' + fmt.dt(s.done_at)"></div>
+                  </div>
+                  <button class="btn sm" x-show="s.auto && !s.done" :disabled="busy" @click="toggleStep(s, true)">Выполнить</button>
+                </li>
+              </template>
+            </ul>
+          </div>
+          <div class="panel">
+            <h2>Таймлайн</h2>
+            <ul class="timeline">
+              <template x-for="t in card.timeline" :key="t.id">
+                <li>
+                  <span class="dim mono" x-text="fmt.time(t.ts)"></span>
+                  <span x-text="t.action"></span>
+                  <span class="muted" x-text="t.login ? '— ' + t.login : '— система'"></span>
+                </li>
+              </template>
+            </ul>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel tbl-wrap" style="margin-top:14px;padding:0">
+        <h2 style="padding:14px 14px 0" x-text="'Связанные события (' + card.events.length + ')'"></h2>
+        <table>
+          <thead><tr><th>Время</th><th>Источник</th><th>Тип</th><th>Порт</th><th>Подробности</th><th>Сессия</th></tr></thead>
+          <tbody>
+            <template x-for="e in card.events" :key="e.id">
+              <tr class="click" @click="evOpen(e.id)">
+                <td class="nowrap mono" x-text="fmt.dt(e.ts)"></td>
+                <td><span class="src" :class="e.source" x-text="e.source"></span></td>
+                <td class="nowrap" x-text="TYPE_RU[e.event_type] || e.event_type"></td>
+                <td class="mono" x-text="e.dst_port ?? ''"></td>
+                <td class="trunc mono" x-text="evText(e)" :title="evText(e)"></td>
+                <td class="mono"><a href="#" x-show="e.session_id" @click.prevent.stop="evFilter('session_id', e.session_id)" x-text="e.session_id"></a></td>
+              </tr>
+            </template>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </template>
+
+  <!-- ======================= ПРАВИЛА ======================= -->
+  <template x-if="route === 'rules'">
+    <div>
+      <h1>Правила корреляции</h1>
+      <p class="muted" style="margin-top:-6px">Файлы <span class="mono">rules/*.yml</span> перечитываются автоматически — правку видно через несколько секунд без перезапуска.</p>
+      <template x-for="e in rules.errors"><div class="err" x-text="'Ошибка в ' + e.file + ': ' + e.error"></div></template>
+      <div class="panel tbl-wrap" style="padding:0">
+        <table>
+          <thead><tr><th>Вкл.</th><th>Правило</th><th>Критичность</th><th>Тип условия</th><th>MITRE</th><th>Автобан</th><th class="right">Срабатываний</th><th class="right">Инцидентов</th><th>Последнее</th><th></th></tr></thead>
+          <tbody>
+            <template x-for="r in rules.rules" :key="r.id">
+              <tr>
+                <td><label class="switch" :title="user?.role !== 'admin' ? 'Только администратор' : ''"><input type="checkbox" :checked="r.enabled" :disabled="user?.role !== 'admin'" @change="toggleRule(r)"><span></span></label></td>
+                <td><div x-text="r.name"></div><div class="dim mono" style="font-size:12px" x-text="r.id"></div></td>
+                <td><span class="sev" :class="r.severity" x-text="SEV_RU[r.severity]"></span></td>
+                <td x-text="condRu(r.type)"></td>
+                <td><template x-for="t in r.mitre"><span class="tag" x-text="t"></span></template></td>
+                <td x-text="r.auto_ban ? fmt.dur(r.ban_seconds) : '—'"></td>
+                <td class="right mono" x-text="fmt.num(r.hits)"></td>
+                <td class="right mono"><a :href="'#/incidents'" @click="inc.f.rule_id = r.id; inc.f.status = ''" x-text="fmt.num(r.incidents)"></a></td>
+                <td class="nowrap" x-text="fmt.dt(r.last_hit_at)"></td>
+                <td><button class="btn sm" @click="showYaml(r)">YAML</button></td>
+              </tr>
+            </template>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </template>
+
+  <!-- ======================= МЕТРИКИ ======================= -->
+  <template x-if="route === 'metrics'">
+    <div>
+      <div class="row" style="margin-bottom:14px">
+        <h1 style="margin:0" class="grow">Метрики</h1>
+        <select x-model="mt.scope" @change="loadMetrics()">
+          <option value="epoch">с запуска сенсора</option><option value="1h">последний час</option>
+          <option value="24h">24 часа</option><option value="7d">7 дней</option><option value="all">всё время</option>
+        </select>
+        <button class="btn" @click="exportCsv('metrics')">Метрики CSV</button>
+        <button class="btn" @click="exportCsv('incidents')">Инциденты CSV</button>
+      </div>
+      <template x-if="mt.d">
+        <div>
+          <div class="kpis">
+            <div class="kpi"><div class="v" x-text="fmt.dur(mt.d.kpi.mttd_avg)"></div><div class="l">MTTD, среднее</div><div class="sub" x-text="'медиана ' + fmt.dur(mt.d.kpi.mttd_median)"></div></div>
+            <div class="kpi"><div class="v" x-text="fmt.dur(mt.d.kpi.siem_avg)"></div><div class="l">обнаружение в SIEM, среднее</div><div class="sub" x-text="'медиана ' + fmt.dur(mt.d.kpi.siem_median) + ' · от получения события до инцидента'"></div></div>
+            <div class="kpi"><div class="v" x-text="fmt.dur(mt.d.kpi.mttr_avg)"></div><div class="l">MTTR, среднее</div><div class="sub" x-text="'медиана ' + fmt.dur(mt.d.kpi.mttr_median)"></div></div>
+            <div class="kpi"><div class="v" x-text="fmt.dur(mt.d.kpi.mtta_avg)"></div><div class="l">время до взятия в работу</div></div>
+            <div class="kpi"><div class="v" x-text="fmt.num(mt.d.kpi.incidents)"></div><div class="l">инцидентов</div><div class="sub" x-text="'закрыто ' + mt.d.kpi.closed + ', ложных ' + mt.d.kpi.false_positive"></div></div>
+            <div class="kpi"><div class="v" x-text="mt.d.epochs[0] ? fmt.dur(mt.d.epochs[0].first_attack_sec) : '—'"></div><div class="l">до первой атаки (последний запуск)</div></div>
+          </div>
+          <div class="grid g-3">
+            <div class="panel"><h2>По критичности</h2><div class="chart-box sm"><canvas id="mSev"></canvas></div></div>
+            <div class="panel"><h2>По статусам</h2><div class="chart-box sm"><canvas id="mStatus"></canvas></div></div>
+            <div class="panel"><h2>По правилам</h2><div class="chart-box sm"><canvas id="mRule"></canvas></div></div>
+          </div>
+          <div class="panel" style="margin-top:14px">
+            <h2>События по источникам во времени</h2>
+            <div class="chart-box"><canvas id="mSeries"></canvas></div>
+          </div>
+          <div class="grid g-3" style="margin-top:14px">
+            <template x-for="(rows, k) in mt.d.top" :key="k">
+              <div class="panel">
+                <h2 x-text="topTitle(k)"></h2>
+                <template x-if="!rows.length"><div class="empty">нет данных</div></template>
+                <table><tbody>
+                  <template x-for="r in rows">
+                    <tr><td class="trunc mono" style="max-width:260px" :title="r.k" x-text="k === 'country' ? r.k + ' · ' + countryName(r.k) : r.k"></td>
+                        <td class="dim" x-show="k === 'ip'" x-text="r.country || ''"></td>
+                        <td class="right mono" x-text="fmt.num(r.n)"></td></tr>
+                  </template>
+                </tbody></table>
+              </div>
+            </template>
+          </div>
+          <div class="panel" style="margin-top:14px">
+            <h2>Запуски сенсора и время до первой атаки</h2>
+            <table>
+              <thead><tr><th>Включён</th><th>Сенсор</th><th>Первый пакет</th><th>Первая атака (SSH/Telnet/веб)</th></tr></thead>
+              <tbody>
+                <template x-for="e in mt.d.epochs" :key="e.id">
+                  <tr><td x-text="fmt.dt(e.started_at)"></td><td x-text="e.sensor"></td>
+                      <td x-text="fmt.dur(e.first_packet_sec)"></td><td x-text="fmt.dur(e.first_attack_sec)"></td></tr>
+                </template>
+              </tbody>
+            </table>
+            <template x-if="!mt.d.epochs.length"><div class="empty">Сенсор ещё не включался</div></template>
+          </div>
+        </div>
+      </template>
+    </div>
+  </template>
+
+  <!-- ======================= БЛОКИРОВКИ ======================= -->
+  <template x-if="route === 'bans'">
+    <div>
+      <h1>Блокировки</h1>
+      <p class="muted" style="margin-top:-6px">Бан закрывает на сенсоре только порты приманки (22, 23, 80, 443). Служебный SSH 22022 не затрагивается никогда.</p>
+      <form class="panel filters" @submit.prevent="addBan()">
+        <input x-model="banForm.ip" placeholder="IP-адрес" required size="18">
+        <select x-model="banForm.minutes">
+          <option value="15">15 минут</option><option value="60">1 час</option><option value="360">6 часов</option>
+          <option value="1440">сутки</option><option value="10080">неделя</option>
+        </select>
+        <input x-model="banForm.reason" placeholder="Причина" class="grow">
+        <button class="btn danger">Заблокировать</button>
+      </form>
+      <div class="panel tbl-wrap" style="padding:0;margin-top:14px">
+        <h2 style="padding:14px 14px 0" x-text="'Активные (' + bans.active.length + ')'"></h2>
+        <table>
+          <thead><tr><th>IP</th><th>Причина</th><th>Кем</th><th>Поставлен</th><th>Осталось</th><th></th></tr></thead>
+          <tbody>
+            <template x-for="b in bans.active" :key="b.id">
+              <tr>
+                <td class="mono"><a href="#" @click.prevent="evFilter('src_ip', b.ip)" x-text="b.ip"></a></td>
+                <td><a x-show="b.incident_id" :href="'#/incidents/' + b.incident_id" x-text="b.reason"></a><span x-show="!b.incident_id" x-text="b.reason"></span></td>
+                <td x-text="b.created_by_login || 'автобан'"></td>
+                <td class="nowrap" x-text="fmt.dt(b.created_at)"></td>
+                <td class="mono nowrap" x-text="left(b.expires_at)"></td>
+                <td><button class="btn sm" @click="unban(b)">Разбанить</button></td>
+              </tr>
+            </template>
+          </tbody>
+        </table>
+        <template x-if="!bans.active.length"><div class="empty">Активных блокировок нет</div></template>
+      </div>
+      <div class="panel tbl-wrap" style="padding:0;margin-top:14px">
+        <h2 style="padding:14px 14px 0">История</h2>
+        <table>
+          <thead><tr><th>IP</th><th>Причина</th><th>Поставлен</th><th>Завершён</th><th>Как</th></tr></thead>
+          <tbody>
+            <template x-for="b in bans.history" :key="b.id">
+              <tr>
+                <td class="mono" x-text="b.ip"></td><td x-text="b.reason"></td>
+                <td class="nowrap" x-text="fmt.dt(b.created_at)"></td>
+                <td class="nowrap" x-text="fmt.dt(b.revoked_at || b.expires_at)"></td>
+                <td x-text="b.revoked_at ? 'снят: ' + (b.revoked_by_login || '?') : 'истёк'"></td>
+              </tr>
+            </template>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </template>
+
+  <!-- ======================= АУДИТ ======================= -->
+  <template x-if="route === 'audit'">
+    <div>
+      <h1>Журнал аудита</h1>
+      <div class="panel tbl-wrap" style="padding:0">
+        <table>
+          <thead><tr><th>Время</th><th>Пользователь</th><th>Действие</th><th>Объект</th><th>Детали</th><th>IP</th></tr></thead>
+          <tbody>
+            <template x-for="a in audit" :key="a.id">
+              <tr>
+                <td class="nowrap" x-text="fmt.dt(a.ts)"></td>
+                <td x-text="a.login || '—'"></td>
+                <td x-text="a.action"></td>
+                <td class="mono" x-text="(a.object_type || '') + (a.object_id ? ' #' + a.object_id : '')"></td>
+                <td class="trunc mono" x-text="Object.keys(a.details || {}).length ? JSON.stringify(a.details) : ''"></td>
+                <td class="mono" x-text="a.ip || ''"></td>
+              </tr>
+            </template>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </template>
+</main>
+
+<!-- ======================= модальные окна ======================= -->
+<template x-if="ev.detail">
+  <div class="modal-bg" @click.self="ev.detail = null" @keydown.escape.window="ev.detail = null">
+    <div class="modal">
+      <div class="row" style="margin-bottom:12px">
+        <h1 class="grow" style="margin:0" x-text="'Событие #' + ev.detail.id"></h1>
+        <button class="btn sm" @click="ev.detail = null">Закрыть</button>
+      </div>
+      <dl class="kv" style="margin-bottom:12px">
+        <dt>Время</dt><dd x-text="fmt.dt(ev.detail.ts) + ' (принято ' + fmt.time(ev.detail.received_at) + ')'"></dd>
+        <dt>Источник / тип</dt><dd x-text="ev.detail.source + ' / ' + ev.detail.event_type"></dd>
+        <dt>IP</dt><dd class="mono" x-text="(ev.detail.src_ip || '—') + (ev.detail.country ? ' · ' + countryName(ev.detail.country) : '')"></dd>
+        <template x-if="ev.detail.incidents.length"><dt>Инциденты</dt></template>
+        <template x-if="ev.detail.incidents.length">
+          <dd><template x-for="i in ev.detail.incidents"><a class="tag" :href="'#/incidents/' + i.id" @click="ev.detail = null" x-text="'#' + i.id + ' ' + i.title"></a></template></dd>
+        </template>
+      </dl>
+      <div style="margin-bottom:12px"><a class="btn sm" :href="'#/integration/' + ev.detail.id" @click="ev.detail = null">Показать путь события через конвейер →</a></div>
+      <h2>Исходная запись</h2>
+      <pre class="code" x-text="JSON.stringify(ev.detail.raw, null, 2)"></pre>
+    </div>
+  </div>
+</template>
+
+<template x-if="yaml">
+  <div class="modal-bg" @click.self="yaml = null" @keydown.escape.window="yaml = null">
+    <div class="modal">
+      <div class="row" style="margin-bottom:12px">
+        <h1 class="grow mono" style="margin:0" x-text="'rules/' + yaml.file"></h1>
+        <button class="btn sm" @click="yaml = null">Закрыть</button>
+      </div>
+      <pre class="code" x-text="yaml.yaml"></pre>
+    </div>
+  </div>
+</template>
+
+<div class="toasts">
+  <template x-for="t in toasts" :key="t.id">
+    <div class="toast" :class="t.info ? 'info' : t.sev" @click="openToast(t)">
+      <template x-if="t.info">
+        <div><div class="h" x-text="t.title"></div><div x-text="t.text" style="margin-top:4px"></div></div>
+      </template>
+      <template x-if="!t.info">
+        <div>
+          <div class="h">
+            <span class="sev" :class="t.sev" x-text="SEV_RU[t.sev]"></span>
+            <span x-text="t.items.length > 1 ? 'Атака с ' + t.ip : 'Новый инцидент #' + t.items[0].id"></span>
+          </div>
+          <div class="toast-sub" x-show="t.items.length > 1" x-text="t.items.length + ' ' + incWord(t.items.length) + ' за несколько секунд'"></div>
+          <ul class="toast-list">
+            <template x-for="it in t.items.slice(0, 4)" :key="it.id">
+              <li><span class="sev-dot" :class="it.sev"></span><span class="mono dim" x-text="'#' + it.id"></span> <span x-text="it.title"></span><span class="dim" x-show="t.items.length === 1" x-text="' — ' + t.ip"></span></li>
+            </template>
+          </ul>
+          <div class="dim" style="font-size:12px" x-show="t.items.length > 4" x-text="'и ещё ' + (t.items.length - 4)"></div>
+        </div>
+      </template>
+    </div>
+  </template>
+</div>
+
+</body>
+</html>

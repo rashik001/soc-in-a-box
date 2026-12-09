@@ -1,0 +1,30 @@
+#!/usr/sbin/nft -f
+# Фаервол SIEM. Сгенерировано Ansible.
+# 443 (интерфейс и API) — только аналитики и сенсоры; 80 — открыт для проверки Let's Encrypt
+# (Angie отдаёт там только редирект); SSH — порт {{ admin_ssh_port }}, только ключ.
+table inet soclab_siem
+delete table inet soclab_siem
+
+table inet soclab_siem {
+    set allow4 {
+        type ipv4_addr; flags interval;
+        elements = { {{ (admin_allow + (sensor_ips | map('regex_replace', '$', '/32') | list)) | join(', ') }} }
+    }
+
+    # Порты, проброшенные Docker, идут не через input, а через DNAT — фильтруем до него
+    chain pre {
+        type filter hook prerouting priority -150; policy accept;
+        fib daddr type != local return
+        tcp dport 443 ip saddr != @allow4 drop
+        tcp dport 443 meta nfproto ipv6 drop
+    }
+
+    chain input {
+        type filter hook input priority 0; policy drop;
+        ct state established,related accept
+        ct state invalid drop
+        iif "lo" accept
+        meta l4proto { icmp, ipv6-icmp } accept
+        tcp dport {{ admin_ssh_port }} accept comment "SSH (только ключ)"
+    }
+}

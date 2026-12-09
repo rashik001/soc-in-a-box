@@ -1,0 +1,18 @@
+id: tool_download
+name: Загрузка инструментов
+description: >
+  Внутри сессии ханипота выполнена загрузка файла (wget/curl/tftp/ftpget) или Cowrie
+  зафиксировал скачанный файл. Файл не исполняется, сохраняется с SHA-256.
+severity: critical
+mitre: [T1105]
+bdu: ["Угроза внедрения вредоносного кода"]
+playbook: malware
+auto_ban: {enabled: true, duration: 3600}
+condition:
+  type: single
+  filter:
+    source: cowrie
+    any_of:
+      - {event_type: [file.download, file.download_failed, file.upload]}
+      - event_type: command.input
+        command: {re: '\b(wget|curl|tftp|ftpget|scp|busybox\s+(wget|tftp))\b'}

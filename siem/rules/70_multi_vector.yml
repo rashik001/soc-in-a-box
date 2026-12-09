@@ -1,0 +1,16 @@
+# Комбинация источников: один IP атакует и SSH/Telnet, и веб в пределах 10 минут
+id: multi_vector
+name: Многовекторная атака
+description: Один и тот же IP за 10 минут проявил активность и в SSH/Telnet ханипоте, и на сайте-приманке.
+severity: high
+mitre: [T1595, T1110]
+bdu: ["Угроза комплексной атаки на инфраструктуру"]
+playbook: multi
+auto_ban: {enabled: true, duration: 3600}
+condition:
+  type: multi
+  parts:
+    - {source: cowrie, event_type: [session.connect, login.failed, login.success, command.input]}
+    - {source: angie}
+  window: 600
+  group_by: src_ip

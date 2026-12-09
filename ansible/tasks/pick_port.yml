@@ -1,0 +1,18 @@
+# Определяем порт SSH: после харденинга это 22022, на чистой системе — 22.
+# Проверяем настоящим входом по ключу (а не просто открытым портом — на 22 у сенсора ханипот).
+- name: Пускает ли служебный SSH (порт {{ admin_ssh_port }})
+  command: >
+    ssh -o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=no
+    {{ ansible_ssh_common_args | default('') }} -p {{ admin_ssh_port }}
+    {{ ansible_user }}@{{ ansible_host }} true
+  delegate_to: localhost
+  register: _p
+  changed_when: false
+  failed_when: false
+
+- name: Выбираем порт подключения
+  set_fact:
+    ansible_port: "{{ admin_ssh_port if _p.rc == 0 else 22 }}"
+
+- name: Ждём SSH (порт {{ ansible_port }})
+  wait_for_connection: {timeout: 120}

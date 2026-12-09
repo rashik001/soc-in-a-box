@@ -1,0 +1,16 @@
+# Попытки входа в НАСТОЯЩИЙ SSH сенсора (порт 22022). Бан не применяется:
+# бан закрывает только порты приманки и не трогает админский доступ.
+id: admin_ssh_attempt
+name: Попытки входа в служебный SSH
+description: Неудачные попытки входа на реальный SSH сенсора (22022). Значит, нестандартный порт найден сканером.
+severity: high
+mitre: [T1110, T1021.004]
+bdu: ["Угроза подбора аутентификационной информации"]
+playbook: admin_ssh
+auto_ban: {enabled: false}
+condition:
+  type: threshold
+  filter: {source: auth, event_type: [auth.failed, auth.invalid_user]}
+  count: 3
+  window: 300
+  group_by: src_ip

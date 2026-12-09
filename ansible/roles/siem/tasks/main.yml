@@ -1,0 +1,75 @@
+# SIEM: PostgreSQL + приложение + Angie, фаервол хоста.
+- name: Собираем архив siem/ на управляющей машине
+  shell: >
+    COPYFILE_DISABLE=1 tar --no-xattrs -czf /tmp/soclab-siem.tgz -C {{ playbook_dir }}/.. --exclude='siem/.env*'
+    --exclude='siem/angie/generated' --exclude='siem/angie/certs' --exclude='siem/docker-compose.dev.yml'
+    --exclude='__pycache__' siem
+  delegate_to: localhost
+  run_once: true
+  changed_when: false
+
+- name: Распаковываем в {{ project_dir }}
+  unarchive: {src: /tmp/soclab-siem.tgz, dest: "{{ project_dir }}"}
+
+- name: Настройки SIEM (.env)
+  template: {src: siem.env.j2, dest: "{{ project_dir }}/siem/.env", mode: "0600"}
+
+- name: Конфиг Angie из .env
+  command: python3 render_config.py
+  args: {chdir: "{{ project_dir }}/siem"}
+  changed_when: false
+
+- name: Фаервол хоста (nftables)
+  template: {src: siem.nft.j2, dest: "{{ project_dir }}/siem/siem.nft", mode: "0644"}
+
+- name: Юнит фаервола
+  copy:
+    dest: /etc/systemd/system/soclab-siem-nft.service
+    mode: "0644"
+    content: |
+      [Unit]
+      Description=SOC-лаборатория: фаервол SIEM (nftables)
+      After=network-pre.target docker.service
+      [Service]
+      Type=oneshot
+      RemainAfterExit=yes
+      ExecStart=/usr/sbin/nft -f {{ project_dir }}/siem/siem.nft
+      ExecStop=/usr/sbin/nft delete table inet soclab_siem
+      [Install]
+      WantedBy=multi-user.target
+
+- name: Включаем фаервол
+  systemd: {name: soclab-siem-nft, state: restarted, enabled: true, daemon_reload: true}
+
+- name: Сборка и запуск контейнеров (первый раз — несколько минут)
+  command: docker compose up -d --build --remove-orphans
+  args: {chdir: "{{ project_dir }}/siem"}
+  register: _up
+  retries: 2
+  delay: 15
+  until: _up.rc == 0
+
+- name: Перечитываем конфиг Angie (на случай смены allowlist)
+  command: docker compose exec -T angie angie -s reload
+  args: {chdir: "{{ project_dir }}/siem"}
+  changed_when: false
+
+- name: Ждём, пока приложение станет healthy
+  command: docker inspect -f '{{ "{{" }}.State.Health.Status{{ "}}" }}' siem-app-1
+  register: _health
+  until: _health.stdout == "healthy"
+  retries: 30
+  delay: 5
+  changed_when: false
+
+- name: Сертификат для сенсора (режим selfsigned)
+  slurp: {src: "{{ project_dir }}/siem/angie/certs/siem.crt"}
+  register: _crt
+  when: tls_mode == 'selfsigned'
+
+- set_fact: {siem_cert: "{{ _crt.content | b64decode }}"}
+  when: tls_mode == 'selfsigned'
+
+- name: Где интерфейс
+  debug:
+    msg: "SIEM: https://{{ siem_domain }}  логин {{ siem_admin_login }}, пароль в ansible/secrets/siem_admin_password"

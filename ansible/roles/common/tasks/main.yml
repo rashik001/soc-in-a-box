@@ -1,0 +1,77 @@
+# Базовая подготовка Astra Linux CE: пакеты, время, swap, sysctl.
+- name: Проверяем, что это Debian-подобная система (Astra Linux)
+  assert:
+    that: ansible_os_family == "Debian" or ansible_os_family == "Astra Linux"
+    fail_msg: "Ожидалась Astra Linux / Debian, а тут {{ ansible_distribution }}"
+  ignore_errors: true
+
+# В образах хостеров часто прописан «замороженный» репозиторий 1.8.0, который Astra уже убрала
+# с зеркала (404 на Release). Тогда переводим источники на astra_frozen_release.
+- name: Жив ли текущий репозиторий Astra
+  command: apt-get update
+  register: _aptu
+  changed_when: false
+  failed_when: false
+
+- name: Переводим источники Astra на {{ astra_frozen_release }}
+  replace:
+    path: /etc/apt/sources.list
+    regexp: '/frozen/1\.8_x86-64/[0-9.]+/'
+    replace: '/frozen/1.8_x86-64/{{ astra_frozen_release }}/'
+  when: _aptu.rc != 0 or 'no longer has a Release' in _aptu.stderr
+
+- name: Отключаем repository-devel (в новых frozen-выпусках его нет, нам он не нужен)
+  replace:
+    path: /etc/apt/sources.list
+    regexp: '^(deb .*/repository-devel/.*)$'
+    replace: '# \1'
+  when: _aptu.rc != 0 or 'no longer has a Release' in _aptu.stderr
+
+- name: needrestart не перезапускает службы сам (иначе рвёт SSH-сессию Ansible посреди apt)
+  copy:
+    dest: /etc/needrestart/conf.d/soclab.conf
+    content: "$nrconf{restart} = 'l';\n"
+  failed_when: false
+
+- name: Обновляем список пакетов
+  apt: {update_cache: true}
+
+- name: Ставим нужные пакеты
+  apt:
+    name: [python3, nftables, iptables, curl, ca-certificates, chrony, rsync, openssl, tar, gzip,
+           iproute2, procps, logrotate, jq]
+    state: present
+
+- name: Часовой пояс — Москва
+  command: timedatectl set-timezone Europe/Moscow
+  changed_when: false
+
+- name: Синхронизация времени (важно для MTTD)
+  service: {name: chrony, state: started, enabled: true}
+
+- name: Есть ли swap
+  command: swapon --show --noheadings
+  register: _swap
+  changed_when: false
+
+- name: Swap 1 ГБ на маленьких VPS (сборка образов и PostgreSQL)
+  shell: |
+    fallocate -l 1G /swapfile || dd if=/dev/zero of=/swapfile bs=1M count=1024
+    chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile
+    grep -q '^/swapfile' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
+  when: _swap.stdout | trim == "" and ansible_memtotal_mb < 4096
+
+- name: Параметры ядра
+  sysctl:
+    name: "{{ item.k }}"
+    value: "{{ item.v }}"
+    sysctl_file: /etc/sysctl.d/90-soclab.conf
+  loop:
+    - {k: net.ipv4.ip_forward, v: "1"}           # нужно Docker
+    - {k: net.ipv4.tcp_syncookies, v: "1"}
+    - {k: net.ipv4.conf.all.rp_filter, v: "1"}
+    - {k: kernel.dmesg_restrict, v: "1"}
+    - {k: vm.swappiness, v: "10"}
+
+- name: Каталог проекта
+  file: {path: "{{ project_dir }}", state: directory, mode: "0750"}

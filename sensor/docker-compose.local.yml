@@ -1,0 +1,31 @@
+# Локальная проверка на Mac (порты сдвинуты; лог Cowrie — в docker-томе,
+# т.к. на macOS права bind-томов для uid 999 работают иначе, чем на Linux)
+services:
+  cowrie:
+    ports: !override ["127.0.0.1:2222:2222", "127.0.0.1:2323:2223"]
+    volumes: !override
+      - ./cowrie/cowrie.cfg:/cowrie/cowrie-git/etc/cowrie.cfg:ro
+      - ./cowrie/userdb.txt:/cowrie/cowrie-git/etc/userdb.txt:ro
+      - cowrie_log:/cowrie/cowrie-git/var/log/cowrie
+      - cowrie_dl:/cowrie/cowrie-git/var/lib/cowrie/downloads
+  angie:
+    ports: !override ["127.0.0.1:8080:80", "127.0.0.1:8443:443"]
+  agent:
+    image: python:3.12-slim
+    command: ["python3", "/agent/agent.py", "run"]
+    environment:
+      SIEM_URL: http://host.docker.internal:8000
+      INGEST_TOKEN: ${INGEST_TOKEN:?задайте токен SIEM}
+      SENSOR_NAME: sensor-local
+      AGENT_STATE_DIR: /state
+      COWRIE_LOG: /cowrie-log/cowrie.json
+      ANGIE_LOG: /angie-log/access.json
+      AUTH_LOG: /nonexistent
+    volumes:
+      - ./agent:/agent:ro
+      - cowrie_log:/cowrie-log:ro
+      - ./data/angie:/angie-log:ro
+    extra_hosts: ["host.docker.internal:host-gateway"]
+volumes:
+  cowrie_log:
+  cowrie_dl:

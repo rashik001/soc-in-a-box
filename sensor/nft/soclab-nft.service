@@ -1,0 +1,13 @@
+[Unit]
+Description=SOC-лаборатория: таблица nftables (баны, журнал соединений, фаервол)
+After=network-pre.target docker.service
+Before=soclab-agent.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /opt/soclab/sensor/nft/soclab.nft
+ExecStop=/usr/sbin/nft delete table inet soclab
+
+[Install]
+WantedBy=multi-user.target

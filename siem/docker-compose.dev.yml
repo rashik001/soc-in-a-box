@@ -1,0 +1,13 @@
+# Для локальной разработки на Mac: без Angie, приложение на http://127.0.0.1:8000
+services:
+  app:
+    ports: ["127.0.0.1:8000:8000"]
+    environment:
+      COOKIE_SECURE: "0"
+    volumes:
+      - ./app:/srv/siem/app:ro
+      - ./web:/srv/siem/web:ro
+  db:
+    ports: ["127.0.0.1:5432:5432"]
+  angie:
+    profiles: [prod]
